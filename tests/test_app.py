@@ -201,6 +201,21 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("Please choose one of the numbers", out)
         self.assertIn("Bye!", out)
 
+    def test_demo_command_builds_the_map(self):
+        """What the Jenkins 'Demo map' stage runs: python app.py --demo --no-open --out DIR"""
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", WEBEX_TOKEN="", WEBEX_ROOM_ID="")
+        with tempfile.TemporaryDirectory() as folder:
+            run = subprocess.run([sys.executable, "app.py", "--demo", "--no-open",
+                                  "--out", folder], cwd=ROOT, capture_output=True,
+                                 text=True, encoding="utf-8", env=env, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(len(os.listdir(folder)), 1)
+        self.assertIn("Map lies caught", run.stdout)
+
+    def test_bad_command_line_option(self):
+        with mock.patch.object(display, "console", Console(file=io.StringIO())):
+            self.assertEqual(app.main(["--seance", "not-an-ip"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

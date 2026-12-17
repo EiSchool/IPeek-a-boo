@@ -53,6 +53,8 @@ MENU = [
     ("3", "Analyze an IP address (offline)", "read its bones"),
     ("4", "Save last result to a file", "bury it in exports/"),
     ("5", "Subnet / CIDR calculator", "carve up the graveyard"),
+    ("6", "Ghost Trail: map the route to a host", "follow the footprints"),
+    ("7", "Seance: ask 3 APIs + the speed of light", "summon a second opinion"),
     ("0", "Exit", "flee into the night"),
 ]
 

@@ -202,7 +202,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("Bye!", out)
 
     def test_demo_command_builds_the_map(self):
-        """What the Jenkins 'Demo map' stage runs: python app.py --demo --no-open --out DIR"""
+        """What the CI demo run uses: python app.py --demo --no-open --out DIR"""
         env = dict(os.environ, PYTHONIOENCODING="utf-8", WEBEX_TOKEN="", WEBEX_ROOM_ID="")
         with tempfile.TemporaryDirectory() as folder:
             run = subprocess.run([sys.executable, "app.py", "--demo", "--no-open",

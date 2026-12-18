@@ -81,5 +81,68 @@ class PrivacyCheckTests(unittest.TestCase):
                 api.get_privacy_check("192.168.1.1")
 
 
+IPWHO_IS_SAMPLE = {
+    "ip": "8.8.8.8", "success": True, "type": "IPv4", "country": "United States",
+    "country_code": "US", "region": "California", "city": "San Jose", "postal": "95025",
+    "latitude": 37.3393939, "longitude": -121.8949553,
+    "connection": {"asn": 15169, "org": "Google LLC", "isp": "Google LLC",
+                   "domain": "google.com"},
+    "timezone": {"id": "America/Los_Angeles", "abbr": "PST", "utc": "-08:00"},
+}
+
+
+class IpwhoIsTests(unittest.TestCase):
+    def test_conversion(self):
+        d = api._from_ipwho_is(IPWHO_IS_SAMPLE)
+        self.assertEqual(d["asn"], "AS15169")
+        self.assertEqual(d["timezone"], "America/Los_Angeles")
+        self.assertEqual(d["isp"], "Google LLC")
+        self.assertEqual(d.keys(), api._from_ip_api_com(IP_API_COM_SAMPLE).keys())
+
+    def test_failure(self):
+        with self.assertRaisesRegex(api.LookupFailed, "Invalid IP"):
+            api._from_ipwho_is({"success": False, "message": "Invalid IP address"})
+
+    def test_seance_asks_every_provider_even_after_a_failure(self):
+        def fake_get_json(url):
+            if "ipapi.co" in url:
+                raise api.LookupFailed("Rate limit reached")
+            return IPWHO_IS_SAMPLE if "ipwho.is" in url else IP_API_COM_SAMPLE
+
+        with mock.patch.object(api, "_get_json", side_effect=fake_get_json):
+            answers = api.ask_every_provider("8.8.8.8")
+        self.assertEqual([name for name, _, _ in answers], api.PROVIDER_NAMES)
+        self.assertEqual(answers[0][2], "Rate limit reached")
+        self.assertEqual(answers[1][1]["city"], "Ashburn")
+        self.assertEqual(answers[2][1]["city"], "San Jose")
+
+
+class BatchTests(unittest.TestCase):
+    def test_batch_skips_failures_and_duplicates(self):
+        failed = {"status": "fail", "message": "private range", "query": "10.0.0.1"}
+        with mock.patch.object(api, "_get_json",
+                               return_value=[IP_API_COM_SAMPLE, failed]) as get:
+            found = api.get_batch_details(["8.8.8.8", "10.0.0.1", "8.8.8.8"])
+        self.assertEqual(list(found), ["8.8.8.8"])
+        self.assertEqual(get.call_args.kwargs["payload"], ["8.8.8.8", "10.0.0.1"])
+
+    def test_more_than_100_ips_are_split(self):
+        ips = [f"8.8.{n // 256}.{n % 256}" for n in range(150)]
+        with mock.patch.object(api, "_get_json", return_value=[]) as get:
+            api.get_batch_details(ips)
+        self.assertEqual(get.call_count, 2)
+
+    def test_unexpected_answer(self):
+        with mock.patch.object(api, "_get_json", return_value={"oops": 1}):
+            with self.assertRaises(api.LookupFailed):
+                api.get_batch_details(["8.8.8.8"])
+
+    def test_post_is_used_for_payloads(self):
+        reply = mock.Mock(status_code=200, json=lambda: [])
+        with mock.patch.object(api.requests, "post", return_value=reply) as post:
+            self.assertEqual(api._get_json("http://x", payload=["1.1.1.1"]), [])
+        self.assertEqual(post.call_args.kwargs["json"], ["1.1.1.1"])
+
+
 if __name__ == "__main__":
     unittest.main()

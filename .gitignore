@@ -18,5 +18,5 @@ Thumbs.db
 htmlcov/
 .ci-venv/
 
-# JUnit reports
+# Jenkins JUnit reports
 test-reports/

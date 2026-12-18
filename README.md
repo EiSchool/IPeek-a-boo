@@ -21,7 +21,7 @@ topic 2: *IP Geolocation and Network Mapper*. Built by **Team We Don't Byte** (4
 | Eissa D. Tinio | Scrum Leader & Lead Python Developer | `app.py`, `ipinfo/trail.py`, `ipinfo/physics.py`, merges |
 | Kristofer Luis Carpio | API Integration Specialist | `ipinfo/api.py`, `ipinfo/seance.py`, `ipinfo/webex.py` |
 | Jethro Cabuhat | Recorder & UI/Dashboard Developer | `ipinfo/display.py`, `ipinfo/dashboard.py`, `ipinfo/twins.py`, docs |
-| Cole Ezekiel Vidal | QA/Testing & CI/CD Engineer | `tests/`, `.github/workflows/ci.yml` |
+| Cole Ezekiel Vidal | QA/Testing & CI/CD Engineer | `tests/`, `Jenkinsfile`, `ci/notify_webex.py`, `jenkins/` |
 
 **Repository:** https://github.com/EiSchool/IPeek-a-boo · **Version:** 2.0.0 (Sprint 3, final)
 
@@ -36,7 +36,7 @@ topic 2: *IP Geolocation and Network Mapper*. Built by **Team We Don't Byte** (4
 | **Seance** | Asks **three** geolocation APIs about the same IP, measures how far apart their answers are (confidence High/Medium/Low), pings the IP and names the APIs whose answer is physically impossible | 7 |
 | **Twin check** | Compares your IPv4 and IPv6: same network? Same country? Spots an **IPv6 leak** (IPv4 behind a VPN but IPv6 still showing your real ISP) | 1 |
 | **Haunted Map** | An HTML dashboard of the trail: summary cards, a dark world map with every hop and the circle the lying hops must really be inside, and the full hop table | 6 |
-| **Webex reports** | Posts the trail summary with the map attached to a Webex Teams space | 6 |
+| **Webex reports** | Posts the trail summary with the map attached to a Webex Teams space; Jenkins posts every build result there too | 6, CI |
 
 A real example (saved in `ipinfo/samples/`, replay it with `python app.py --demo`):
 
@@ -66,7 +66,7 @@ that answered from Manila is close by – not in Virginia, as every database say
 | 10 | **Speed-of-light lie detector** on every hop *(v2.0)* | 6, 7 |
 | 11 | **Seance**: three APIs + ping + physics *(v2.0)* | 7 |
 | 12 | **Webex Teams** reports with the map attached *(v2.0)* | 6 |
-| 13 | **Command-line mode** for scripts and CI: `--trail`, `--seance`, `--demo` *(v2.0)* | – |
+| 13 | **Command-line mode** for scripts and Jenkins: `--trail`, `--seance`, `--demo` *(v2.0)* | – |
 | 14 | "Where am I?" map links, "Your IP changed!" alert, automatic API fallback, friendly errors | all |
 
 ## REST APIs used
@@ -81,7 +81,7 @@ read from an environment variable and never stored in the code.
 | [ip-api.com](https://ip-api.com/docs) | `GET http://ip-api.com/json/<ip>` | Geolocation (fallback), Peek-a-Boo flags, Seance |
 | ip-api.com batch | `POST http://ip-api.com/batch` (up to 100 IPs) | Every hop of a Ghost Trail in **one** request |
 | [ipwho.is](https://ipwhois.io/documentation) | `GET https://ipwho.is/<ip>` | Geolocation (second fallback), Seance |
-| [Webex](https://developer.webex.com/docs/api/v1/messages/create-a-message) | `POST https://webexapis.com/v1/messages` | Trail reports with the map attached |
+| [Webex](https://developer.webex.com/docs/api/v1/messages/create-a-message) | `POST https://webexapis.com/v1/messages` | Trail reports and Jenkins build results |
 
 ---
 
@@ -155,8 +155,8 @@ same idea as constraint-based geolocation in networking research (Gueye et al., 
 python -m unittest -v
 ```
 
-113 tests, all offline (APIs, `tracert` and Webex are replaced by saved real responses
-and fakes). Coverage is about 90%, and the pipeline fails below 75%.
+118 tests, all offline (APIs, `tracert` and Webex are replaced by saved real responses
+and fakes). Coverage is about 91%, and the pipelines fail below 75%.
 
 | File | What it checks |
 |---|---|
@@ -166,6 +166,7 @@ and fakes). Coverage is about 90%, and the pipeline fails below 75%.
 | `test_dashboard.py`, `test_webex.py` | Map page content, Pacific crossing, **HTML/script injection from API values**; Webex message, file upload, errors |
 | `test_api.py` | Every API's JSON converted to one format, fallback, batch (duplicates, 100-IP chunks), Seance |
 | `test_app.py` | Every menu action, Webex on/off/failing, command-line mode, end-to-end runs of `python app.py` |
+| `test_notify_webex.py` | Jenkins build message, JUnit counting, never failing a build because of Webex |
 | `test_analysis.py`, `test_export.py`, `test_maps.py`, `test_history.py` | Sprint 1–2 features |
 
 ```bash
@@ -174,20 +175,39 @@ python -m coverage run -m unittest && python -m coverage report
 python -m flake8 .
 ```
 
-## CI/CD pipeline (GitHub Actions)
+## CI/CD pipeline (Jenkins)
 
-`.github/workflows/ci.yml` runs on **every push and every pull request**:
+`Jenkinsfile` runs on **every push** (GitHub webhook, with SCM polling every 5 minutes as
+a backup for a Jenkins that GitHub cannot reach):
 
 ```
-push / PR ──► Install ──► Lint (flake8) ──► Unit tests (Ubuntu + Windows, Python 3.10 & 3.13)
-                                                     │
-                                     Coverage gate (≥75%) ──► coverage report uploaded
-                                                     │
-                                              "CI passed" check
+push ──► Install ──► Lint (flake8) ──► Unit tests (JUnit XML) ──► Coverage gate (≥75%)
+                                                                        │
+                                       Demo Haunted Map (python app.py --demo)
+                                                                        │
+post: test report in Jenkins, map + coverage archived, result posted to Webex Teams
 ```
 
-`main` is protected: a pull request can only be merged after the **`CI passed`** check is
-green and one teammate has approved it. The results are on the repository's **Actions** tab.
+**Run Jenkins with Python** (the image in `jenkins/Dockerfile`):
+
+```bash
+docker build -t ipeekaboo-jenkins jenkins/
+docker run -d --name jenkins -p 8080:8080 -v jenkins_home:/var/jenkins_home ipeekaboo-jenkins
+docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+```
+
+1. Open http://localhost:8080, paste the password, install the suggested plugins.
+2. **New Item → Pipeline** → *Pipeline script from SCM* → Git →
+   `https://github.com/EiSchool/IPeek-a-boo.git`, branch `*/main`, script path `Jenkinsfile`.
+3. **Manage Jenkins → Credentials** → add two *Secret text* credentials:
+   `webex-token` and `webex-room-id`.
+4. For instant builds, add a GitHub webhook (*Settings → Webhooks*) to
+   `http://<public-jenkins-address>/github-webhook/`. Without a public address the
+   pipeline still starts within 5 minutes through polling.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same lint and tests on Ubuntu and
+Windows for every pull request, and its **`CI passed`** check is required before merging
+into `main`.
 
 ---
 
@@ -207,8 +227,10 @@ ipinfo/
   analysis.py        Offline IP facts and the subnet calculator
   export.py, maps.py, history.py
   samples/           A real trace to 8.8.8.8 and its geolocation (for --demo and tests)
-.github/workflows/   GitHub Actions CI pipeline
-tests/               113 unittest tests
+ci/notify_webex.py   Jenkins -> Webex build result
+jenkins/Dockerfile   Jenkins LTS + Python + traceroute
+Jenkinsfile          The CI/CD pipeline
+tests/               118 unittest tests
 ```
 
 ### How a Ghost Trail flows
@@ -236,7 +258,7 @@ and the target is checked first; every value shown in the HTML map is inserted w
   `feature/<task>-<surname>` and needs one review (Cole) and green checks before Eissa merges.
 - Sprint 3 branches: `feature/trail-tinio`, `feature/physics-tinio`,
   `feature/seance-carpio`, `feature/webex-carpio`, `feature/dashboard-cabuhat`,
-  `feature/twins-cabuhat`, `feature/e2e-vidal`.
+  `feature/twins-cabuhat`, `feature/jenkins-vidal`, `feature/e2e-vidal`.
 - The backlog lives on the **GitHub Projects** board (To Do → In Progress → In Review → Done).
 
 ## Limitations

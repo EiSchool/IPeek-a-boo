@@ -13,7 +13,7 @@ JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
 JUNIT_SUITES = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuites><testsuite tests="3" failures="0" errors="1"/></testsuites>
 """
-ENV = {"JOB_NAME": "IPeek-a-Boo", "BUILD_NUMBER": "12", "GIT_COMMIT": "abc1234def",
+ENV = {"JOB_NAME": "Peek-a-Board", "BUILD_NUMBER": "12", "GIT_COMMIT": "abc1234def",
        "GIT_BRANCH": "origin/feature/trail-tinio", "BUILD_URL": "http://jenkins/job/12/"}
 
 
@@ -28,7 +28,7 @@ class NotifyTests(unittest.TestCase):
 
     def test_success_message(self):
         message = notify_webex.build_message("SUCCESS", ENV, 109, 0)
-        self.assertIn("**Jenkins build PASSED: IPeek-a-Boo #12**", message)
+        self.assertIn("**Jenkins build PASSED: Peek-a-Board #12**", message)
         self.assertIn("`feature/trail-tinio`", message)
         self.assertIn("`abc1234`", message)
         self.assertIn("109/109 passed", message)

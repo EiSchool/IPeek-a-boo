@@ -1,299 +1,262 @@
-# IPeek-a-Boo v2.0 – Ghost Trail edition
+# Peek-a-Board v3.0 – Agile Backlog & Stand-up Bot
 
-*"I see your IP – and where it really is."*
+*"We peek at the board so the Scrum Leader doesn't have to."*
 
 [![CI](https://github.com/EiSchool/IPeek-a-boo/actions/workflows/ci.yml/badge.svg)](https://github.com/EiSchool/IPeek-a-boo/actions/workflows/ci.yml)
 
-An **IP geolocation and network mapper** for network technicians, written in Python.
-It shows your public **IPv4 and IPv6** and where they are, then follows the route your
-packets take to any host (**Ghost Trail**), puts every hop on a map, and checks every
-location the geolocation databases give against **the speed of light**.
-
-Most IP tools just print what a database says. IPeek-a-Boo asks *"could that even be
-true?"* A router that answers in 12 ms cannot be 13,000 km away, because light in fiber
-only covers about 200 km per millisecond. When the map is wrong, the app catches it.
+A Python bot that helps a team's **Scrum Leader** and **Recorder** run the sprint. It reads
+the team's backlog from the **Trello REST API** over HTTPS, shows the sprint board, progress,
+workload and risks in the terminal, and posts **daily stand-up reminders**, **task updates**
+and **sprint summaries** to the team's **Webex Teams** space.
 
 Final project for **IT26210 – System Integration and Architecture (Cisco DEVASC)**,
-topic 2: *IP Geolocation and Network Mapper*. Built by **Team We Don't Byte** (4ITD Group 4).
+topic 7: *Agile Team Backlog & Communication Bot*. Built by **Team We Don't Byte** (4ITD Group 4).
 
 | Member | Role | Owns |
 |---|---|---|
-| Eissa D. Tinio | Scrum Leader & Lead Python Developer | `app.py`, `ipinfo/trail.py`, `ipinfo/physics.py`, merges |
-| Kristofer Luis Carpio | API Integration Specialist | `ipinfo/api.py`, `ipinfo/seance.py`, `ipinfo/webex.py` |
-| Jethro Cabuhat | Recorder & UI/Dashboard Developer | `ipinfo/display.py`, `ipinfo/dashboard.py`, `ipinfo/twins.py`, docs |
-| Cole Ezekiel Vidal | QA/Testing & CI/CD Engineer | `tests/`, `Jenkinsfile`, `ci/notify_webex.py`, `jenkins/` |
+| Eissa D. Tinio | Scrum Leader & Lead Python Developer | `app.py`, `backlog.py`, `messages.py`, `schedule.py`, merges |
+| Kristofer Luis Carpio | API Integration Specialist | `trello.py`, `webex.py`, `seed.py` |
+| Jethro Cabuhat | Recorder & UI Developer | `display.py`, `updates.py`, docs |
+| Cole Ezekiel Vidal | QA/Testing & CI/CD Engineer | `tests/`, `Jenkinsfile`, `ci/notify_webex.py`, `.github/workflows/ci.yml` |
 
-**Repository:** https://github.com/EiSchool/IPeek-a-boo · **Version:** 2.0.0 (Sprint 3, final)
+**Repository:** https://github.com/EiSchool/IPeek-a-boo · **Version:** 3.0.0 (Sprint 4)
 
 ---
 
-## What makes it different
-
-| Feature | What it does | Menu |
-|---|---|---|
-| **Ghost Trail** | Runs the system's own `tracert`/`traceroute`, geolocates every public hop in one batch request, and shows the km of each leg, the countries and every hand-off between networks (ASNs) | 6 |
-| **Speed-of-light lie detector** | For every hop: *claimed distance* vs. *the farthest it can be* (`reply time ÷ 2 × 200 km/ms`). If the database puts a router farther away than light could travel, the location is marked **MAP LIE** | 6, 7 |
-| **Seance** | Asks **three** geolocation APIs about the same IP, measures how far apart their answers are (confidence High/Medium/Low), pings the IP and names the APIs whose answer is physically impossible | 7 |
-| **Twin check** | Compares your IPv4 and IPv6: same network? Same country? Spots an **IPv6 leak** (IPv4 behind a VPN but IPv6 still showing your real ISP) | 1 |
-| **Haunted Map** | An HTML dashboard of the trail: summary cards, a dark world map with every hop and the circle the lying hops must really be inside, and the full hop table | 6 |
-| **Webex reports** | Posts the trail summary with the map attached to a Webex Teams space; Jenkins posts every build result there too | 6, CI |
-
-A real example (saved in `ipinfo/samples/`, replay it with `python app.py --demo`):
-
-```
-Hop  IP address       Database says      Best RTT  Speed-of-light check
-2    112.209.192.1    Manila, PH         12 ms     OK (within 1,200 km)
-6    72.14.208.142    Mountain View, US  76 ms     MAP LIE: claims 11,257 km, reply allows 7,600 km
-9    8.8.8.8          Ashburn, US        12 ms     MAP LIE: claims 13,750 km, reply allows 1,200 km
-```
-
-8.8.8.8 is an **anycast** address: the same IP is served from many cities, and the one
-that answered from Manila is close by – not in Virginia, as every database says.
-
-## All features
+## What it does
 
 | # | Feature | Menu |
 |---|---|---|
-| 1 | Public **IPv4** and **IPv6** (says so when the network has no IPv6) | 1 |
-| 2 | **Location and provider**: city, region, country, postal code, coordinates, time zone, ISP, ASN | 1, 2 |
-| 3 | **Peek-a-Boo check**: VPN/proxy/Tor, data center, mobile network | 1, 2 |
-| 4 | **Twin check** of IPv4 vs IPv6, with **IPv6 leak** detection *(v2.0)* | 1 |
-| 5 | **Look up any IP**, after validating it | 2 |
-| 6 | **Offline analysis**: address type (incl. carrier-grade NAT), IPv4 class, binary, integer, reverse-DNS name, IPv6 forms | 2, 3 |
-| 7 | **Save results** as JSON or CSV | 4 |
-| 8 | **Subnet / CIDR calculator** | 5 |
-| 9 | **Ghost Trail** network mapper + **Haunted Map** dashboard *(v2.0)* | 6 |
-| 10 | **Speed-of-light lie detector** on every hop *(v2.0)* | 6, 7 |
-| 11 | **Seance**: three APIs + ping + physics *(v2.0)* | 7 |
-| 12 | **Webex Teams** reports with the map attached *(v2.0)* | 6 |
-| 13 | **Command-line mode** for scripts and Jenkins: `--trail`, `--seance`, `--demo` *(v2.0)* | – |
-| 14 | "Where am I?" map links, "Your IP changed!" alert, automatic API fallback, friendly errors | all |
+| 1 | **Sprint board**: a Kanban view of To Do / In Progress / Review / Done with points, owners and warnings | 1 |
+| 2 | **Product backlog**: the stories not yet in a sprint, biggest first | 2 |
+| 3 | **Sprint progress and workload**: points done vs. planned, a progress bar, open work per person | 3 |
+| 4 | **Risk check**: blocked cards, overdue cards, cards due today, in-progress cards with no activity for 2+ days | 1, 3, 4 |
+| 5 | **Daily stand-up reminder** to Webex: the three Scrum questions, who is working on what, what needs attention | 4 |
+| 6 | **Task updates** to Webex: cards moved, finished, added or commented on since the last check (never posted twice) | 5 |
+| 7 | **Sprint summary** to Webex for the Recorder's notes | 6 |
+| 8 | **The bot**: posts the stand-up every weekday at 09:00 and task updates every 30 minutes | 7 |
+| 9 | **Find my Webex room ID** and **create a ready-made sprint board** in Trello | 8, `--seed-board` |
+| 10 | **Offline demo board** (real Trello JSON) for the tests, the pipeline and presentations | `--demo` |
+
+A real stand-up reminder posted by the bot:
+
+```
+Daily stand-up - Friday, December 18 (Peek-a-Board Sprint 4)
+Good morning, team! Stand-up starts now. Please answer in this space:
+1. What did I finish yesterday?  2. What will I work on today?  3. Is anything blocking me?
+
+Sprint progress: 16/45 story points done (36%), 4/12 cards.
+Who is working on what:
+- Eissa: Daily stand-up reminder message; Task updates since the last check (3 open, 13 pts left)
+Needs attention:
+- BLOCKED: Create a demo board from the app (Kristofer)
+- OVERDUE: Sprint progress and workload screen (Jethro)
+```
+
+## Board conventions
+
+The bot works with any Trello board; these simple conventions make it smarter:
+
+| On the board | Means |
+|---|---|
+| List name contains *backlog* (e.g. "Product Backlog") | Product backlog (not in the sprint) |
+| *sprint*, *to do*, *ready* | To Do |
+| *progress*, *doing* | In Progress |
+| *review*, *testing*, *QA* | Review |
+| *done* | Done |
+| `(5)` or `[5]` in the card name | 5 story points |
+| Card members, or a label starting with `@` (e.g. `@Eissa`) | Owner |
+| A label named `Blocked` | Blocked card |
+| A due date | Overdue / due today warnings |
 
 ## REST APIs used
 
-None of the geolocation APIs needs a key. The only secret is the Webex token, which is
-read from an environment variable and never stored in the code.
-
 | API | Endpoint | Used for |
 |---|---|---|
-| [ipify](https://www.ipify.org) | `GET https://api.ipify.org?format=json`, `https://api6.ipify.org` | Public IPv4 / IPv6 |
-| [ipapi.co](https://ipapi.co/api/) | `GET https://ipapi.co/<ip>/json/` | Geolocation (primary), Seance |
-| [ip-api.com](https://ip-api.com/docs) | `GET http://ip-api.com/json/<ip>` | Geolocation (fallback), Peek-a-Boo flags, Seance |
-| ip-api.com batch | `POST http://ip-api.com/batch` (up to 100 IPs) | Every hop of a Ghost Trail in **one** request |
-| [ipwho.is](https://ipwhois.io/documentation) | `GET https://ipwho.is/<ip>` | Geolocation (second fallback), Seance |
-| [Webex](https://developer.webex.com/docs/api/v1/messages/create-a-message) | `POST https://webexapis.com/v1/messages` | Trail reports and Jenkins build results |
+| [Trello](https://developer.atlassian.com/cloud/trello/rest/) | `GET /1/boards/{id}`, `/lists`, `/cards`, `/actions?since=` | Reading the board, cards and what changed |
+| Trello | `POST /1/boards`, `/1/lists`, `/1/labels`, `/1/cards` | Creating a ready-made sprint board (`--seed-board`) |
+| [Webex](https://developer.webex.com/docs/api/v1/messages/create-a-message) | `POST https://webexapis.com/v1/messages` | Stand-up reminders, task updates, summaries, Jenkins results |
+| Webex | `GET https://webexapis.com/v1/rooms` | Finding the room ID of your space |
+
+Every call uses HTTPS. Keys and tokens are read from environment variables (or Jenkins
+credentials) and are never stored in the repository.
 
 ---
 
 ## Setup
 
-**Requirements:** Python 3.10+ and an internet connection. Ghost Trail uses the
-`tracert` (Windows) or `traceroute` (Linux/macOS: `sudo apt install traceroute`) that
-comes with the system – no admin rights needed.
+**Requirements:** Python 3.10+.
 
-```bash
+```powershell
 git clone https://github.com/EiSchool/IPeek-a-boo.git
 cd IPeek-a-boo
 python -m venv .venv
-.venv\Scripts\activate          # Windows  (macOS/Linux: source .venv/bin/activate)
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+python app.py --demo            # try it right away with the saved demo board
 ```
 
-**Webex (optional).** Get a token at developer.webex.com (personal tokens last 12 hours;
-a bot token does not expire) and the ID of your space, then:
+**1. Trello.** Log in at trello.com, open https://trello.com/power-ups/admin, create a
+Power-Up (any name) and copy its **API key**. On the same page click the link to generate a
+**token**, and allow it. Then:
 
 ```powershell
-$env:WEBEX_TOKEN = "<token>"        # macOS/Linux: export WEBEX_TOKEN=<token>
-$env:WEBEX_ROOM_ID = "<room id>"
+$env:TRELLO_KEY = "<api key>"
+$env:TRELLO_TOKEN = "<token>"
+python app.py --seed-board       # optional: creates "Peek-a-Board Sprint 4" with our backlog
+$env:TRELLO_BOARD_ID = "<board id printed above, or the short id from your board's URL>"
 ```
 
-The room ID is not the ID in the space's share link. Ask the API for it (after setting the token):
+**2. Webex.** Copy your token from https://developer.webex.com/docs/getting-started
+(personal tokens last 12 hours; a bot token does not expire), then find your space's ID:
 
 ```powershell
-(Invoke-RestMethod -Uri "https://webexapis.com/v1/rooms?max=50" -Headers @{Authorization = "Bearer $env:WEBEX_TOKEN"}).items | Select-Object title, id
+$env:WEBEX_TOKEN = "<token>"
+python app.py --rooms            # lists your spaces and their room IDs
+$env:WEBEX_ROOM_ID = "<room id of your team's space>"
 ```
 
-A "Webex returned HTTP 404" message means the room ID is wrong or your account is not a member of the space.
+The room ID is **not** the ID in a space's share link: always copy it from `--rooms`.
+A "404" from Webex means the room ID is wrong or your account is not a member of the space.
 
 ## Usage
 
-```bash
-python app.py                        # the menu
-python app.py --trail 8.8.8.8        # one Ghost Trail, then exit (add --webex to post it)
-python app.py --seance 1.1.1.1       # one Seance, then exit
-python app.py --demo                 # replay the saved real trace to 8.8.8.8 (offline)
-python app.py --help
+```powershell
+python app.py                    # the menu
+python app.py --standup          # post today's stand-up reminder (asks first; --yes to skip)
+python app.py --updates          # post what changed since the last check
+python app.py --summary          # post the sprint summary
+python app.py --watch            # run the bot: stand-up weekdays 09:00 + updates every 30 min
+python app.py --watch --at 08:30 --every 10
+python app.py --demo --standup --no-post   # preview with the offline demo board
 ```
 
 ```
-  1  Show my public IP information  (unmask yourself)
-  2  Look up any IP address  (hunt a stranger)
-  3  Analyze an IP address (offline)  (read its bones)
-  4  Save last result to a file  (bury it in exports/)
-  5  Subnet / CIDR calculator  (carve up the graveyard)
-  6  Ghost Trail: map the route to a host  (follow the footprints)
-  7  Seance: ask 3 APIs + the speed of light  (summon a second opinion)
-  0  Exit  (flee into the night)
+  1  Sprint board (Kanban)  (who is doing what)
+  2  Product backlog  (what comes next)
+  3  Sprint progress and workload  (how far along are we)
+  4  Daily stand-up reminder  (preview, then post to Webex)
+  5  Task updates since the last check  (preview, then post to Webex)
+  6  Sprint summary  (preview, then post to Webex)
+  7  Run the bot  (stand-up every weekday + updates)
+  8  Find my Webex room ID  (for WEBEX_ROOM_ID)
+  0  Exit  (see you at stand-up)
 ```
-
-Good targets to try: `8.8.8.8` and `1.1.1.1` (anycast – the lie detector fires),
-`google.com`, a university or government website in another country.
-
-## How the lie detector works
-
-```
-light in optical fiber  ≈ 200 km per millisecond (about 2/3 of c)
-
-farthest possible distance = RTT / 2 × 200 km          (the packet goes there and back)
-claimed distance           = haversine(our location, database location)
-
-claimed distance > farthest possible distance + 100 km   →   MAP LIE
-```
-
-"Our location" is the first public hop (your ISP's router). The 100 km grace covers the
-fact that this location is only known to the city. A hop is never accused unfairly:
-`<1 ms` counts as 1 ms, and hops without a reply time are marked *Unknown*. This is the
-same idea as constraint-based geolocation in networking research (Gueye et al., 2006).
 
 ---
 
 ## Tests
 
-```bash
+```powershell
 python -m unittest -v
 ```
 
-118 tests, all offline (APIs, `tracert` and Webex are replaced by saved real responses
-and fakes). Coverage is about 91%, and the pipelines fail below 75%.
+All tests run offline: Trello and Webex are replaced by fakes that return saved real
+responses (`peekaboard/samples/demo_board.json`). Coverage is about 99%, and both pipelines
+fail below 75%.
 
 | File | What it checks |
 |---|---|
-| `test_trail.py` | Parsing real Windows and Linux traceroute output, `<1 ms`, silent hops, missing tool, timeouts, ping, building the trail, ASN hand-offs, distances |
-| `test_physics.py` | Haversine distances, reach vs. minimum RTT, the 8.8.8.8 lie, the grace margin, unknown cases |
-| `test_seance.py`, `test_twins.py` | Confidence levels, spread, naming the impossible answers; Twin check and IPv6 leak |
-| `test_dashboard.py`, `test_webex.py` | Map page content, Pacific crossing, **HTML/script injection from API values**; Webex message, file upload, errors |
-| `test_api.py` | Every API's JSON converted to one format, fallback, batch (duplicates, 100-IP chunks), Seance |
-| `test_app.py` | Every menu action, Webex on/off/failing, command-line mode, end-to-end runs of `python app.py` |
+| `test_trello.py` | HTTPS calls with key and token, board snapshot, every error (401/404/429/500/network/not JSON), converters, creating cards and boards |
+| `test_backlog.py` | List-name statuses, story points, owners, blocked/overdue/due-today/stale flags, progress, workload, backlog order |
+| `test_messages.py` | Stand-up (three questions, people, risks), task-update lines, long comments, summary |
+| `test_schedule_state.py` | Next stand-up (weekdays, Friday to Monday), time parsing, last-check memory |
+| `test_webex_seed.py` | Webex message and room calls and errors; the ready-made board |
+| `test_app.py` | Every menu action, posting modes, the bot loop with a fake clock, command-line options, end-to-end runs of `python app.py` |
 | `test_notify_webex.py` | Jenkins build message, JUnit counting, never failing a build because of Webex |
-| `test_analysis.py`, `test_export.py`, `test_maps.py`, `test_history.py` | Sprint 1–2 features |
 
-```bash
+```powershell
 pip install -r requirements-dev.txt
-python -m coverage run -m unittest && python -m coverage report
+python -m coverage run -m unittest; python -m coverage report
 python -m flake8 .
 ```
 
-## CI/CD pipeline (Jenkins)
+## CI/CD
 
-`Jenkinsfile` runs on **every push** (GitHub webhook, with SCM polling every 5 minutes as
-a backup for a Jenkins that GitHub cannot reach):
+**Jenkins** (`Jenkinsfile`) runs on every push (GitHub webhook, with SCM polling every
+5 minutes as a backup):
 
 ```
-push ──► Install ──► Lint (flake8) ──► Unit tests (JUnit XML) ──► Coverage gate (≥75%)
-                                                                        │
-                                       Demo Haunted Map (python app.py --demo)
-                                                                        │
-post: test report in Jenkins, map + coverage archived, result posted to Webex Teams
+push --> Install --> Lint (flake8) --> Unit tests (JUnit XML) --> Coverage gate (>= 75%)
+                                                                        |
+                        Demo stand-up (python app.py --demo --standup --no-post)
+                                                                        |
+post: test report in Jenkins, coverage archived, build result posted to Webex Teams
 ```
 
-**Run Jenkins with Python** (the image in `jenkins/Dockerfile`):
+Run Jenkins in Docker with Python (`jenkins/Dockerfile`):
 
-```bash
-docker build -t ipeekaboo-jenkins jenkins/
-docker run -d --name jenkins -p 8080:8080 -v jenkins_home:/var/jenkins_home ipeekaboo-jenkins
+```powershell
+docker build -t peekaboard-jenkins jenkins/
+docker run -d --name jenkins -p 8080:8080 -v jenkins_home:/var/jenkins_home peekaboard-jenkins
 docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
 ```
 
-1. Open http://localhost:8080, paste the password, install the suggested plugins.
-2. **New Item → Pipeline** → *Pipeline script from SCM* → Git →
-   `https://github.com/EiSchool/IPeek-a-boo.git`, branch `*/main`, script path `Jenkinsfile`.
-3. **Manage Jenkins → Credentials** → add two *Secret text* credentials:
-   `webex-token` and `webex-room-id`.
-4. For instant builds, add a GitHub webhook (*Settings → Webhooks*) to
-   `http://<public-jenkins-address>/github-webhook/`. Without a public address the
-   pipeline still starts within 5 minutes through polling.
+Then: open http://localhost:8080, install the suggested plugins, create a **Pipeline** job
+from SCM (`https://github.com/EiSchool/IPeek-a-boo.git`, branch `*/main`, script
+`Jenkinsfile`), and add two *Secret text* credentials: `webex-token` and `webex-room-id`.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same lint and tests on Ubuntu and
-Windows for every pull request, and its **`CI passed`** check is required before merging
-into `main`.
+**GitHub Actions** (`.github/workflows/ci.yml`) runs the same lint and tests on Ubuntu and
+Windows with Python 3.10 and 3.13 for every push and pull request. Its **`CI passed`** check
+and one approving review are required before anything is merged into `main`.
 
 ---
 
 ## Project structure
 
 ```
-app.py               Menu loop + command-line mode; connects all the modules
-ipinfo/
-  api.py             REST API calls; every API's JSON -> one standard dict
-  trail.py           Ghost Trail: traceroute, parsing, building the trail, ping
-  physics.py         Speed-of-light lie detector (haversine, reach, verdict)
-  seance.py          Three-API second opinion with confidence and physics
-  twins.py           IPv4 vs IPv6 twin check / IPv6 leak
-  dashboard.py       Haunted Map HTML dashboard (Leaflet)
-  webex.py           Webex Teams messages with an attached file
-  display.py         All screen output (rich)
-  analysis.py        Offline IP facts and the subnet calculator
-  export.py, maps.py, history.py
-  samples/           A real trace to 8.8.8.8 and its geolocation (for --demo and tests)
-ci/notify_webex.py   Jenkins -> Webex build result
-jenkins/Dockerfile   Jenkins LTS + Python + traceroute
-Jenkinsfile          The CI/CD pipeline
-tests/               118 unittest tests
+app.py                  Menu, command-line options and the bot loop; connects the modules
+peekaboard/
+  trello.py             Trello REST API over HTTPS -> standard dicts (board, list, card, action)
+  backlog.py            Statuses, story points, owners, progress, workload, risks (no I/O)
+  updates.py            Trello actions -> readable change lines
+  messages.py           Webex markdown: stand-up, task updates, sprint summary
+  webex.py              Webex Messages and Rooms API
+  schedule.py           When the next stand-up is due
+  state.py              Last check per board (exports/peekaboard_state.json)
+  seed.py               Creates a ready-made sprint board in Trello
+  display.py            Everything on screen (rich)
+  samples/demo_board.json   A saved board in Trello's own JSON format
+ci/notify_webex.py      Jenkins -> Webex build result
+jenkins/Dockerfile      Jenkins LTS + Python
+Jenkinsfile             The CI/CD pipeline
+tests/                  Offline unit, integration and end-to-end tests
 ```
 
-### How a Ghost Trail flows
-
-```
-app.ghost_trail("8.8.8.8")
-   │
-   ├─► trail.run_traceroute()        tracert -d / traceroute -n   (subprocess, no shell)
-   ├─► trail.parse_traceroute()      text -> [{hop, ip, rtts, best_ms}]
-   ├─► api.get_batch_details()       ONE POST to ip-api.com/batch for all public hops
-   ├─► trail.build_trail()           legs (haversine), ASN hand-offs, physics.check() per hop
-   ├─► display.show_trail()          rich table + summary + verdict
-   ├─► dashboard.build_html()/save() exports/ghost_trail_<target>_<time>.html
-   └─► webex.send()                  markdown summary + the map as an attachment
-```
-
-Design rules: `api.py` never prints and `display.py` never calls the network; every API is
-converted to the same dict; traceroute is run as an argument list (never through a shell)
-and the target is checked first; every value shown in the HTML map is inserted with
-`textContent`, so a strange city name from an API cannot inject code.
+Design rules: `trello.py` and `webex.py` never print, and `display.py` never calls the
+network; `backlog.py` has no I/O at all, so the Scrum logic is tested without any API;
+every Trello answer is converted into the same small dicts, so another tool (Jira) only
+needs a new client module.
 
 ## Team workflow (GitHub + Scrum)
 
 - `main` always works. Every change goes through a **pull request** from
-  `feature/<task>-<surname>` and needs one review (Cole) and green checks before Eissa merges.
-- Sprint 3 branches: `feature/trail-tinio`, `feature/physics-tinio`,
-  `feature/seance-carpio`, `feature/webex-carpio`, `feature/dashboard-cabuhat`,
-  `feature/twins-cabuhat`, `feature/jenkins-vidal`, `feature/e2e-vidal`.
-- The backlog lives on the **GitHub Projects** board (To Do → In Progress → In Review → Done).
+  `feature/<task>-<surname>` and needs one review and a green `CI passed` check.
+- The sprint backlog lives on our **Trello** board (the same board the bot reads), and
+  the stand-up happens in our **Webex** space.
 
 ## Limitations
 
-- IP geolocation is approximate (usually the ISP's city). The lie detector can prove a
-  location is **impossible**, but it cannot prove one is correct.
-- Many routers and some hosts ignore traceroute/ping; those hops show as *no reply*.
-- ip-api.com's free tier is HTTP only and limited to 45 requests/min (batch: 15/min).
+- Trello only (Jira is in the backlog). One board per run of the bot.
+- The bot must be running (`--watch`) on a computer or server to post on time.
 - Webex personal tokens expire after 12 hours; use a bot token for a permanent setup.
-- The Haunted Map needs internet for the map tiles; the table works offline.
+- Story points and owners follow the naming conventions above; cards without them count as 0 points / unassigned.
 
 ## Backlog (next sprints)
 
-1. Several vantage points (e.g. RIPE Atlas probes) to place a router by triangulation,
-   not only rule places out
-2. Batch Ghost Trails from a file and a comparison of two trails (IPv4 vs IPv6 route)
-3. A Webex bot that answers `trail 8.8.8.8` in the space
-4. Flask web version of the Haunted Map with saved history
-5. Docker image of the app built and pushed by the pipeline
+1. A Webex bot that answers `status`, `blocked` or `my tasks` in the space (webhooks)
+2. Burndown chart image attached to the sprint summary
+3. Jira support next to Trello
+4. Mention each owner with @ in Webex
+5. Docker image of the bot, built and deployed by the pipeline
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `'traceroute' is not installed` | Linux: `sudo apt install traceroute`. macOS and Windows already have it |
-| The trail ends with many "no reply" hops | The target or the routers ignore traceroute. The trail up to that point is still valid |
-| "Rate limit reached" | Wait a minute; the free APIs limit requests |
-| Webex: "token is invalid or expired" | Get a new token (personal tokens last 12 hours) |
-| The map in the HTML page is blank | It needs internet for the map tiles; the table still works |
-| `python` opens the Microsoft Store | Install Python from python.org with "Add to PATH" ticked |
+| "Trello is not set up" | Set `TRELLO_KEY`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`, or use `--demo` |
+| "Trello says the key or token is invalid" | Generate a new token for your key at trello.com/power-ups/admin |
+| "Trello could not find that board" | Use the ID printed by `--seed-board` or the short ID in the board URL |
+| Webex 404 | Copy the room ID from `python app.py --rooms`, and make sure you are in the space |
+| Webex 401 | Get a new token (personal tokens last 12 hours) |
+| `.venv\Scripts\activate` is blocked | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |

@@ -1,402 +1,315 @@
-"""IPeek-a-Boo v2.0 - Ghost Trail edition ("I see your IP - and where it really is!").
-DEVASC final project (IT26210), topic 2: IP Geolocation and Network Mapper.
+"""Peek-a-Board v3.0 - Agile Backlog & Stand-up Bot.
+DEVASC final project (IT26210), topic 7: Agile Team Backlog & Communication Bot.
 Team We Don't Byte: Tinio, Carpio, Cabuhat, Vidal.
 
-Shows network technicians their public IPv4/IPv6 and where they are, maps the
-route to any host hop by hop (Ghost Trail), and checks every location the
-geolocation databases give against the speed of light, so a wrong map is
-caught instead of trusted. Reports go to a Webex space and to an HTML map.
+Helps the Scrum Leader and the Recorder run the sprint: reads the team's backlog
+from the Trello REST API over HTTPS, shows the sprint board, progress, workload
+and risks, and posts daily stand-up reminders, task updates and sprint summaries
+to the team's Webex Teams space.
 
-Run:   python app.py                     the menu
-       python app.py --trail 8.8.8.8     one Ghost Trail, then exit
-       python app.py --seance 1.1.1.1    one Seance, then exit
-       python app.py --demo              replay a real saved trace (no network needed)
-Extra: --webex (post the report to Webex), --no-open (don't open the map), --out DIR
+Run:   python app.py                 the menu
+       python app.py --standup       post today's stand-up reminder, then exit
+       python app.py --updates       post the changes since the last check, then exit
+       python app.py --summary       post the sprint summary, then exit
+       python app.py --watch         run the bot: stand-up every weekday 09:00 + updates
+       python app.py --demo          use the saved demo board (no Trello account needed)
+       python app.py --seed-board    create a ready-made sprint board in Trello
+       python app.py --rooms         list your Webex spaces and their room IDs
+Extra: --yes (post without asking), --no-post (preview only), --at 09:00, --every 30
 Tests: python -m unittest
 
-Each menu action returns a "result" dict (section -> fields) that the user can
-save with option 4. See README.md for the full design and how to extend it.
+Settings (environment variables): TRELLO_KEY, TRELLO_TOKEN, TRELLO_BOARD_ID,
+WEBEX_TOKEN, WEBEX_ROOM_ID. See README.md.
 """
 
 import argparse
 import json
 import os
 import sys
-import webbrowser
+import time
+from datetime import datetime, timezone
 
-from ipinfo import (analysis, api, dashboard, display, export, history, maps, seance,
-                    trail, twins, webex)
+from peekaboard import (backlog, display, messages, schedule, seed, state, trello,
+                        webex)
 
-SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ipinfo", "samples")
-DEMO_TARGET = "8.8.8.8"
-MENU_OPTIONS = {"out": export.EXPORT_DIR, "open": None, "webex": None}  # None = ask
-
-
-def fetch_details(ip=None):
-    """Look up and display location/ISP/ASN for `ip`. Returns the details or None."""
-    with display.status("Consulting the crystal ball for location and provider..."):
-        try:
-            details = api.get_ip_details(ip)
-        except api.LookupFailed as err:
-            display.show_error(str(err))
-            return None
-    display.show_table("Location & provider", details)
-    return details
+DEMO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "peekaboard",
+                         "samples", "demo_board.json")
 
 
-def show_map(details, results):
-    """Add 'Where am I?' map links for `details` to the screen and to `results`."""
-    links = maps.map_links(details)
-    if links:
-        display.show_table("Where am I?", links)
-        display.show_info("IP locations are approximate - usually the ISP's city, not your street.")
-        results["Where am I?"] = links
+# --- where the board comes from ---------------------------------------------
+class LiveSource:
+    """The team's real board, read from Trello."""
+
+    demo = False
+
+    def __init__(self, client, board_id):
+        self.client, self.board_id = client, board_id
+        self.name = f"Trello board {board_id}"
+
+    def now(self):
+        return datetime.now(timezone.utc)
+
+    def snapshot(self, since=None):
+        return self.client.snapshot(self.board_id, since)
 
 
-def fetch_privacy(ip):
-    """Run the Peek-a-Boo check on `ip`. Returns the flags or None.
+class DemoSource:
+    """A saved board (real Trello JSON), so the app works offline and in the pipeline."""
 
-    This is a bonus section, so a failure is shown as a note, not an error.
-    """
-    with display.status("Playing peek-a-boo in the dark..."):
-        try:
-            flags = api.get_privacy_check(ip)
-        except api.LookupFailed as err:
-            display.show_info(f"Peek-a-Boo check skipped: {err}")
-            return None
-    display.show_table("Peek-a-Boo check", flags)
-    display.show_peekaboo_verdict(flags)
-    return flags
+    demo = True
 
+    def __init__(self, path=DEMO_FILE):
+        with open(path, encoding="utf-8") as f:
+            self.data = json.load(f)
+        self.name = "saved demo board (offline)"
 
-def twin_check(ipv6, v4_details, flags):
-    """Compare the IPv6 address with the IPv4 one (same network? a VPN leak?)."""
-    if not (ipv6 and v4_details):
-        return None
-    with display.status("Looking for your IPv6 twin..."):
-        try:
-            v6_details = api.get_ip_details(ipv6)
-        except api.LookupFailed as err:
-            display.show_info(f"Twin check skipped: {err}")
-            return None
-    result = twins.compare(v4_details, v6_details, flags)
-    display.show_table("Twin check (IPv4 vs IPv6)", result)
-    display.show_twins(result)
-    return result
+    def now(self):
+        return backlog.parse_time(self.data["now"])
+
+    def snapshot(self, since=None):
+        d = self.data
+        actions = [trello.to_action(a) for a in d["actions"]]
+        if since:
+            actions = [a for a in actions if a["date"] > since]
+        return {"board": trello.to_board(d["board"]),
+                "lists": [trello.to_list(x) for x in d["lists"]],
+                "cards": [trello.to_card(x) for x in d["cards"]], "actions": actions}
 
 
-def my_public_ip():
-    """Menu 1: show this computer's public IPv4 / IPv6 and where it is."""
-    with display.status("Summoning your public IP addresses..."):
-        try:
-            ipv4 = api.get_public_ipv4()
-        except api.LookupFailed as err:
-            display.show_error(str(err))
-            return None
-        ipv6 = api.get_public_ipv6()
-
-    addresses = {
-        "IPv4": ipv4,
-        "IPv6": ipv6 or "Not available (this network has no IPv6)",
-    }
-    display.show_table("Your public addresses", addresses)
-    results = {"Public addresses": addresses}
-
-    change = history.check_and_record(ipv4, ipv6)
-    display.show_table("IP change check", change)
-    display.show_ip_change(change)
-    results["IP change check"] = change
-
-    details = fetch_details(ipv4)
-    if details:
-        results["Location & provider"] = details
-        show_map(details, results)
-    flags = fetch_privacy(ipv4)
-    if flags:
-        results["Peek-a-Boo check"] = flags
-    twin = twin_check(ipv6, details, flags)
-    if twin:
-        results["Twin check"] = twin
-    return results
-
-
-def lookup_ip():
-    """Menu 2: analyze any IP the user types in, and geolocate it if it is public."""
-    try:
-        addr = analysis.parse_ip(display.ask("Enter an IPv4 or IPv6 address"))
-    except ValueError as err:
-        display.show_error(str(err))
-        return None
-
-    facts = analysis.analyze(addr)
-    display.show_table("Address facts", facts)
-    results = {"Address facts": facts}
-
-    # Private/reserved addresses are not on the internet, so the APIs know nothing about them.
-    if not addr.is_global:
-        display.show_info("This is not a public address, so it has no geolocation or ISP.")
-        return results
-
-    details = fetch_details(str(addr))
-    if details:
-        results["Location & provider"] = details
-        show_map(details, results)
-    flags = fetch_privacy(str(addr))
-    if flags:
-        results["Peek-a-Boo check"] = flags
-    return results
-
-
-def analyze_offline():
-    """Menu 3: show address facts only - no internet needed."""
-    try:
-        addr = analysis.parse_ip(display.ask("Enter an IPv4 or IPv6 address"))
-    except ValueError as err:
-        display.show_error(str(err))
-        return None
-    facts = analysis.analyze(addr)
-    display.show_table("Address facts", facts)
-    return {"Address facts": facts}
-
-
-def subnet_calculator():
-    """Menu 5: network, mask, broadcast and host range of a subnet - no internet needed."""
-    try:
-        net = analysis.parse_network(
-            display.ask("Enter a network (e.g. 192.168.1.0/24 or 10.0.0.1 255.0.0.0)"))
-    except ValueError as err:
-        display.show_error(str(err))
-        return None
-    facts = analysis.subnet_info(net)
-    display.show_table("Subnet calculator", facts)
-    return {"Subnet calculator": facts}
-
-
-# --------------------------------------------------------------------------
-# v2.0: Ghost Trail and Seance
-# --------------------------------------------------------------------------
-
-def _wants(options, key, question):
-    """options[key] is True/False on the command line, None in the menu (then ask)."""
-    if options.get(key) is None:
-        return display.confirm(question)
-    return options[key]
-
-
-def send_to_webex(markdown, file_path, options):
-    """Post a report to the Webex space if the user wants it and it is set up."""
-    config = webex.settings()
+def make_source(demo=False, env=None):
+    """The demo board, or the Trello board from the environment (None if not set up)."""
+    if demo:
+        return DemoSource()
+    config = trello.settings(env)
     if config is None:
-        if options.get("webex"):
-            display.show_error("Webex is not set up: set WEBEX_TOKEN and WEBEX_ROOM_ID.")
         return None
-    if not _wants(options, "webex", "Post this report to your Webex space?"):
-        return None
-    try:
-        message_id = webex.send(*config, markdown, file_path)
-    except webex.WebexFailed as err:
-        display.show_error(str(err))
-        return None
-    display.show_success("Report posted to Webex.")
-    return message_id
+    key, token, board_id = config
+    return LiveSource(trello.Client(key, token), board_id)
 
 
-def trail_result(target, hops, summary):
-    """Turn a trail into the {section: {field: value}} shape export.py saves."""
-    overview = {
-        "Target": target,
-        "Hops": summary["hops"],
-        "Answered": summary["answered"],
-        "Located": summary["located"],
-        "Claimed trail length (km)": summary["trail_km"],
-        "Countries": ", ".join(summary["countries"]),
-        "Networks": ", ".join(f"{a} {i}" for a, i in summary["networks"]),
-        "Network hand-offs": summary["handoffs"],
-        "Map lies caught": summary["impossible"],
-    }
-    rows = {}
-    for hop in hops:
-        place = hop["place"] or {}
-        where = ", ".join(p for p in (place.get("city"), place.get("country_code")) if p)
-        rows[f"Hop {hop['hop']}"] = (f"{hop['ip'] or '*'} | {where or hop['kind']} | "
-                                     f"{hop['best_ms']} ms | {hop['physics']['verdict']}")
-    return {"Ghost Trail": overview, "Hops": rows}
-
-
-def ghost_trail(target=None, options=None):
-    """Menu 6: trace the route to a host, map every hop and catch lying locations."""
-    options = options or MENU_OPTIONS
-    target = (target or display.ask("Host or IP to trace (e.g. 8.8.8.8 or google.com)")).strip()
-    # The target is passed to tracert/traceroute, so allow only a host name or an IP
-    # (no spaces, no shell characters, and no leading "-" that would look like an option).
-    if (not target or target.startswith("-")
-            or any(c.isspace() or c in ";&|<>`$\"'" for c in target)):
-        display.show_error("Please type one host name or IP address.")
-        return None
-
-    with display.status(f"Following the ghost's footsteps to {target} (up to a minute)..."):
+def load(source, since=None):
+    """Read the board once. Returns (board, enriched cards, actions) or None on error."""
+    with display.status("Reading the board from Trello..."):
         try:
-            output = options.get("trace_output") or trail.run_traceroute(target)
-        except trail.TraceFailed as err:
-            display.show_error(str(err))
+            snap = source.snapshot(since)
+        except trello.TrelloFailed as err:
+            display.error(str(err))
             return None
-    hops = trail.parse_traceroute(output)
-
-    geolocate = options.get("geolocate") or api.get_batch_details
-    with display.status("Asking ip-api.com where every hop lives..."):
-        try:
-            hops, summary = trail.build_trail(hops, geolocate)
-        except api.LookupFailed as err:
-            display.show_error(f"Could not locate the hops: {err}")
-            hops, summary = trail.build_trail(hops, lambda ips: {})
-
-    display.show_trail(target, hops)
-    display.show_trail_summary(summary)
-
-    page = dashboard.build_html(target, hops, summary)
-    path = dashboard.save(page, target, folder=options.get("out", export.EXPORT_DIR))
-    display.show_success(f"Haunted Map saved to {path}")
-    if _wants(options, "open", "Open the Haunted Map in your browser?"):
-        webbrowser.open("file://" + os.path.abspath(path))
-    send_to_webex(webex.trail_report(target, summary), path, options)
-    return trail_result(target, hops, summary)
+    return snap["board"], backlog.enrich(snap, source.now()), snap["actions"]
 
 
-_own_location = {}
-
-
-def own_location():
-    """Where this computer is (its public IP's location), looked up once per run."""
-    if "details" not in _own_location:
-        try:
-            _own_location["details"] = api.get_ip_details()
-        except api.LookupFailed:
-            _own_location["details"] = None
-    return _own_location["details"]
-
-
-def seance_lookup(ip=None, options=None):
-    """Menu 7: ask all three geolocation APIs, then let physics judge them."""
+# --- posting to Webex --------------------------------------------------------
+def post(markdown, mode="ask", env=None, sender=None):
+    """Send `markdown` to Webex. mode: 'ask', 'yes' (no question) or 'no' (preview only).
+    Returns True if it was posted."""
+    if mode == "no":
+        return False
+    config = webex.settings(env)
+    if config is None:
+        display.info("Webex is not set up (WEBEX_TOKEN and WEBEX_ROOM_ID) - preview only.")
+        return False
+    if mode == "ask" and not display.ask("Post this to your Webex space?", default=True):
+        return False
     try:
-        addr = analysis.parse_ip(ip or display.ask("IP address for the seance"))
-    except ValueError as err:
-        display.show_error(str(err))
+        (sender or webex.send)(*config, markdown)
+    except webex.WebexFailed as err:
+        display.error(str(err))
+        return False
+    display.success("Posted to Webex.")
+    return True
+
+
+# --- menu actions ------------------------------------------------------------
+def show_board(source):
+    data = load(source)
+    if data:
+        display.board(data[0], data[1])
+    return data
+
+
+def show_backlog(source):
+    data = load(source)
+    if data:
+        display.product_backlog(backlog.product_backlog(data[1]))
+    return data
+
+
+def show_progress(source):
+    data = load(source)
+    if data:
+        cards = data[1]
+        display.progress(backlog.sprint_progress(cards), backlog.workload(cards),
+                         backlog.risks(cards))
+    return data
+
+
+def standup(source, mode="ask", env=None, sender=None):
+    """Build (and optionally post) today's stand-up reminder. Returns the message."""
+    data = load(source)
+    if not data:
         return None
-    if not addr.is_global:
-        display.show_info("The spirits only know public addresses.")
+    board, cards, _ = data
+    text = messages.standup(board, cards, source.now().astimezone())
+    display.message("Daily stand-up reminder", text)
+    post(text, mode, env, sender)
+    return text
+
+
+def task_updates(source, mode="ask", env=None, sender=None, state_file=state.STATE_FILE):
+    """Post what changed since the last check. Returns the message, or None if nothing did."""
+    board_key = getattr(source, "board_id", "demo")
+    since = state.last_check(board_key, state_file, source.now())
+    data = load(source, since)
+    if not data:
         return None
-
-    with display.status("Lighting the candles: asking ipapi.co, ip-api.com and ipwho.is..."):
-        answers = api.ask_every_provider(str(addr))
-    with display.status("Timing its reply with ping..."):
-        rtt = trail.ping_ms(str(addr))
-        origin = own_location()
-    rows, verdict = seance.hold(answers, origin, rtt)
-    display.show_seance(str(addr), rows, verdict, rtt)
-    if origin is None:
-        display.show_info("Our own location is unknown, so the speed-of-light check was skipped.")
-
-    said = {}
-    for row in rows:
-        if row["details"]:
-            said[row["source"]] = ", ".join(
-                p for p in (row["details"].get("city"), row["details"].get("country_code")) if p)
-        else:
-            said[row["source"]] = f"no answer ({row['error']})"
-    return {"Seance": {"IP": str(addr), "Fastest ping (ms)": rtt, **said,
-                       "Spread (km)": verdict["spread_km"],
-                       "Confidence": verdict["confidence"],
-                       "Physically impossible": ", ".join(verdict["liars"]) or "none"}}
+    board, cards, actions = data
+    text = messages.task_updates(board, actions, cards)
+    if text is None:
+        display.info("No changes on the board since the last check.")
+        return None
+    display.message("Task updates", text)
+    if post(text, mode, env, sender) and not source.demo:
+        state.save_check(board_key, state.newest(actions, since), state_file)
+    return text
 
 
-def demo_options(options):
-    """Options that replay the real trace to 8.8.8.8 saved in ipinfo/samples/."""
-    with open(os.path.join(SAMPLES, "trace_8.8.8.8.txt"), encoding="utf-8") as f:
-        output = f.read()
-    with open(os.path.join(SAMPLES, "geo_8.8.8.8.json"), encoding="utf-8") as f:
-        places = [api._from_ip_api_com(d) for d in json.load(f)]
-    lookup = {p["ip"]: p for p in places}
-    return dict(options, trace_output=output,
-                geolocate=lambda ips: {ip: lookup[ip] for ip in ips if ip in lookup})
+def summary(source, mode="ask", env=None, sender=None):
+    data = load(source)
+    if not data:
+        return None
+    text = messages.sprint_summary(data[0], data[1])
+    display.message("Sprint summary", text)
+    post(text, mode, env, sender)
+    return text
 
 
-def save_last(last_result):
-    """Menu 4: save the most recent result to exports/."""
-    if not last_result:
-        display.show_info("Nothing to save yet - run another option first.")
-        return
-    fmt = display.ask("File format", choices=list(export.FORMATS), default="json")
-    path = export.save_results(last_result, fmt)
-    display.show_success(f"Saved to {path}")
+def run_bot(source, at="09:00", every=30, env=None, sender=None, clock=None, sleep=None,
+            cycles=None, state_file=state.STATE_FILE):
+    """Post the stand-up every weekday at `at` and task updates every `every` minutes.
+    `clock`, `sleep` and `cycles` let the tests run it without waiting."""
+    clock = clock or (lambda: datetime.now().astimezone())
+    sleep = sleep or time.sleep
+    next_standup = schedule.next_standup(clock(), at)
+    display.info(f"Bot running. Next stand-up reminder {schedule.describe(next_standup, clock())}; "
+                 f"task updates every {every} minutes. Press Ctrl+C to stop.")
+    done = 0
+    try:
+        while cycles is None or done < cycles:
+            now = clock()
+            if now >= next_standup:
+                standup(source, "yes", env, sender)
+                next_standup = schedule.next_standup(now, at)
+            task_updates(source, "yes", env, sender, state_file)
+            done += 1
+            if cycles is not None and done >= cycles:
+                break
+            sleep(min(every * 60, schedule.seconds_until(clock(), next_standup) or every * 60))
+    except KeyboardInterrupt:
+        display.info("Bot stopped.")
+    return done
 
 
-# Menu number -> function. Add new features here (and to display.MENU).
-ACTIONS = {
-    "1": my_public_ip,
-    "2": lookup_ip,
-    "3": analyze_offline,
-    "5": subnet_calculator,
-    "6": ghost_trail,
-    "7": seance_lookup,
-}
+def find_rooms(env=None, getter=None):
+    env = os.environ if env is None else env
+    token = env.get("WEBEX_TOKEN")
+    if not token:
+        display.error("Set WEBEX_TOKEN first (copy it from developer.webex.com).")
+        return None
+    try:
+        found = webex.rooms(token, getter)
+    except webex.WebexFailed as err:
+        display.error(str(err))
+        return None
+    display.rooms(found)
+    return found
 
 
-def menu():
-    last_result = None
+def seed_board(env=None, client=None):
+    env = os.environ if env is None else env
+    key, token = env.get("TRELLO_KEY"), env.get("TRELLO_TOKEN")
+    if not client and not (key and token):
+        display.error("Set TRELLO_KEY and TRELLO_TOKEN first (see README.md).")
+        return None
+    try:
+        with display.status("Creating the sprint board in Trello..."):
+            board = seed.seed(client or trello.Client(key, token))
+    except trello.TrelloFailed as err:
+        display.error(str(err))
+        return None
+    display.success(f"Board created: {board['name']}  {board['url']}")
+    display.info(f"Now set:  $env:TRELLO_BOARD_ID = \"{board['id']}\"")
+    return board
+
+
+def interactive(source, env=None):
+    display.banner(source.name)
+    actions = {
+        "1": lambda: show_board(source),
+        "2": lambda: show_backlog(source),
+        "3": lambda: show_progress(source),
+        "4": lambda: standup(source, env=env),
+        "5": lambda: task_updates(source, env=env),
+        "6": lambda: summary(source, env=env),
+        "7": lambda: run_bot(source, at=display.ask_text("Stand-up time", "09:00"),
+                             every=int(display.ask_text("Check for updates every N minutes", "30")),
+                             env=env),
+        "8": lambda: find_rooms(env),
+    }
     while True:
-        display.show_menu()
-        choice = display.ask("Choose an option").strip().lower()
-        if choice in ("0", "q", "quit", "exit"):
-            break
-        if choice == "4":
-            save_last(last_result)
-            continue
-        action = ACTIONS.get(choice)
-        if action is None:
-            display.show_error("Please choose one of the numbers in the menu.")
-            continue
-        result = action()
-        if result:
-            last_result = result
-    display.show_goodbye()
+        choice = display.menu()
+        if choice == "0":
+            display.info("See you at stand-up!")
+            return 0
+        try:
+            actions[choice]()
+        except ValueError as err:
+            display.error(str(err))
+        display.console.print()
 
 
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="app.py", description="IPeek-a-Boo: IP geolocation and Ghost Trail network mapper")
-    run_once = parser.add_mutually_exclusive_group()
-    run_once.add_argument("--trail", metavar="HOST", help="map the route to HOST, then exit")
-    run_once.add_argument("--seance", metavar="IP", help="ask all APIs about IP, then exit")
-    run_once.add_argument("--demo", action="store_true",
-                          help="replay the saved real trace to 8.8.8.8 (works offline)")
-    parser.add_argument("--webex", action="store_true",
-                        help="post the Ghost Trail report to Webex (needs WEBEX_TOKEN, "
-                             "WEBEX_ROOM_ID)")
-    parser.add_argument("--no-open", action="store_true", help="don't open the map in a browser")
-    parser.add_argument("--out", default=export.EXPORT_DIR, help="folder for the HTML map")
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="Peek-a-Board: Agile backlog and stand-up bot")
+    job = parser.add_mutually_exclusive_group()
+    job.add_argument("--standup", action="store_true", help="post today's stand-up reminder")
+    job.add_argument("--updates", action="store_true", help="post changes since the last check")
+    job.add_argument("--summary", action="store_true", help="post the sprint summary")
+    job.add_argument("--watch", action="store_true", help="run the bot until Ctrl+C")
+    job.add_argument("--seed-board", action="store_true", help="create a demo board in Trello")
+    job.add_argument("--rooms", action="store_true", help="list your Webex spaces and IDs")
+    parser.add_argument("--demo", action="store_true", help="use the saved demo board")
+    when = parser.add_mutually_exclusive_group()
+    when.add_argument("--yes", action="store_true", help="post without asking")
+    when.add_argument("--no-post", action="store_true", help="preview only, never post")
+    parser.add_argument("--at", default="09:00", help="stand-up time for --watch (HH:MM)")
+    parser.add_argument("--every", type=int, default=30, help="minutes between update checks")
     return parser.parse_args(argv)
 
 
-def main(argv=None):
-    """Returns the exit code: 0 = done, 1 = the one-off command failed."""
-    args = parse_args(argv)
-    display.show_banner()
-    if not (args.trail or args.seance or args.demo):
-        menu()
+def main(argv=None, env=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.seed_board:
+        return 0 if seed_board(env) else 1
+    if args.rooms:
+        return 0 if find_rooms(env) is not None else 1
+    source = make_source(args.demo, env)
+    if source is None:
+        display.error("Trello is not set up. Set TRELLO_KEY, TRELLO_TOKEN and TRELLO_BOARD_ID, "
+                      "or try the offline demo:  python app.py --demo")
+        return 1
+    mode = "yes" if args.yes else "no" if args.no_post else "ask"
+    if args.standup:
+        return 0 if standup(source, mode, env) else 1
+    if args.updates:
+        task_updates(source, mode, env)
         return 0
-    options = {"out": args.out, "open": not args.no_open, "webex": args.webex}
-    if args.demo:
-        result = ghost_trail(DEMO_TARGET, demo_options(options))
-    elif args.trail:
-        result = ghost_trail(args.trail, options)
-    else:
-        result = seance_lookup(args.seance, options)
-    return 0 if result else 1
+    if args.summary:
+        return 0 if summary(source, mode, env) else 1
+    if args.watch:
+        schedule.parse_hhmm(args.at)
+        run_bot(source, args.at, args.every, env)
+        return 0
+    return interactive(source, env)
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except KeyboardInterrupt:
-        print()
-        display.show_goodbye()
+    sys.exit(main())

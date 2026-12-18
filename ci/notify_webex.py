@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ipinfo import webex  # noqa: E402  (needs the path above)
+from peekaboard import webex  # noqa: E402  (needs the path above)
 
 ICONS = {"SUCCESS": "PASSED", "FAILURE": "FAILED", "UNSTABLE": "UNSTABLE"}
 
@@ -42,12 +42,12 @@ def build_message(status, env, tests, failures):
     word = ICONS.get(status, status)
     commit = (env.get("GIT_COMMIT") or "unknown")[:7]
     branch = (env.get("GIT_BRANCH") or "unknown").replace("origin/", "")
-    lines = [f"**Jenkins build {word}: {env.get('JOB_NAME', 'IPeek-a-Boo')} "
+    lines = [f"**Jenkins build {word}: {env.get('JOB_NAME', 'Peek-a-Board')} "
              f"#{env.get('BUILD_NUMBER', '?')}**",
              f"- Branch `{branch}`, commit `{commit}`",
              f"- Unit tests: {tests - failures}/{tests} passed"]
     if status == "SUCCESS":
-        lines.append("- Lint, tests, coverage and the demo Haunted Map all passed - safe to merge.")
+        lines.append("- Lint, tests, coverage and the demo stand-up all passed - safe to merge.")
     else:
         lines.append("- Do not merge until this is fixed.")
     if env.get("BUILD_URL"):

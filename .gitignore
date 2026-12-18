@@ -4,7 +4,7 @@ __pycache__/
 .venv/
 venv/
 
-# Files saved by the app (menu option 4)
+# Bot state (last check per board) and demo output
 exports/
 
 # Editors / OS

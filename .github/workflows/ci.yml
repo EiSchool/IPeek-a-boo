@@ -1,4 +1,4 @@
-# IPeek-a-Boo continuous integration (DEVASC Project Activity 4).
+# Peek-a-Board continuous integration (DEVASC final project, topic 7).
 #
 # Runs automatically on every push to any branch and on every pull request to main.
 # The "CI passed" job is set as a required status check on main (Settings > Branches),

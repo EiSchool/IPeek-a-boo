@@ -1,10 +1,10 @@
-// IPeek-a-Boo v2.0 - Jenkins CI/CD pipeline (DEVASC final project).
+// Peek-a-Board v3.0 - Jenkins CI/CD pipeline (DEVASC final project, topic 7).
 //
 // Triggered by every push to GitHub (webhook), with SCM polling as a backup
 // for a Jenkins that GitHub cannot reach (e.g. running on a laptop).
 //
-//   Checkout -> Install -> Lint -> Unit tests -> Coverage gate -> Demo Haunted Map
-//   post: JUnit report, archived map + coverage, result posted to Webex Teams
+//   Checkout -> Install -> Lint -> Unit tests -> Coverage gate -> Demo stand-up
+//   post: JUnit report, archived coverage, result posted to Webex Teams
 //
 // Needs: a Jenkins agent with Python 3.10+ (see jenkins/Dockerfile), and two
 // "Secret text" credentials for the Webex notice: webex-token, webex-room-id.
@@ -33,7 +33,7 @@ pipeline {
         }
         stage('Lint') {
             steps {
-                sh '$PY -m flake8 . --exclude .ci-venv,.venv,exports,IPeek-a-boo --count --statistics'
+                sh '$PY -m flake8 . --exclude .ci-venv,.venv,exports,IPeek-a-boo,activity5-netconf --count --statistics'
             }
         }
         stage('Unit tests') {
@@ -49,12 +49,13 @@ pipeline {
                 sh '$PY -m coverage html'
             }
         }
-        stage('Demo Haunted Map') {
+        stage('Demo stand-up') {
             steps {
-                // Replays the real saved trace to 8.8.8.8: proves the whole
-                // trace -> geolocate -> physics -> dashboard chain still works.
-                sh 'rm -rf exports/demo'
-                sh '$PY app.py --demo --no-open --out exports/demo'
+                // Builds the stand-up reminder from the saved demo board (real Trello
+                // JSON): proves the Trello -> backlog -> Webex message chain still works.
+                sh 'mkdir -p exports/demo'
+                sh '$PY app.py --demo --standup --no-post > exports/demo/standup.txt'
+                sh '$PY app.py --demo --updates --no-post > exports/demo/updates.txt'
             }
         }
     }
@@ -62,7 +63,7 @@ pipeline {
     post {
         always {
             junit allowEmptyResults: true, testResults: 'test-reports/*.xml'
-            archiveArtifacts artifacts: 'exports/demo/*.html, htmlcov/**', allowEmptyArchive: true
+            archiveArtifacts artifacts: 'exports/demo/*.txt, htmlcov/**', allowEmptyArchive: true
             script {
                 try {
                     withCredentials([string(credentialsId: 'webex-token', variable: 'WEBEX_TOKEN'),

@@ -1,220 +1,298 @@
-"""Integration tests for app.py: the menu actions with the APIs faked, and one
-end-to-end run of the real program driven through stdin (offline options only).
-"""
-
 import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from unittest import mock
 
 from rich.console import Console
 
 import app
-from ipinfo import api, display, history
+from peekaboard import display, trello, webex
+from tests.fakes import Recorder, demo_session
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-DETAILS = {
-    "ip": "203.0.113.5", "city": "Manila", "region": "Metro Manila",
-    "country": "Philippines", "country_code": "PH", "postal": "1000",
-    "latitude": 14.5995, "longitude": 120.9842, "timezone": "Asia/Manila",
-    "isp": "Example ISP", "asn": "AS64500", "source": "ipapi.co",
-}
-FLAGS = {"VPN / proxy / Tor": False, "Hosting / data center": False, "Mobile network": False}
+WEBEX_ENV = {"WEBEX_TOKEN": "tok", "WEBEX_ROOM_ID": "room"}
 
 
-class MenuActionTests(unittest.TestCase):
-    """Each menu action, with the network and the screen replaced by fakes."""
+class AppTest(unittest.TestCase):
+    """Runs the menu actions on the demo board with the screen captured."""
 
     def setUp(self):
         self.screen = io.StringIO()
+        patcher = mock.patch.object(display, "console", Console(file=self.screen, width=160))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.source = app.DemoSource()
         self.folder = tempfile.TemporaryDirectory()
-        patches = [
-            mock.patch.object(display, "console", Console(file=self.screen, width=120)),
-            mock.patch.object(history, "HISTORY_FILE",
-                              os.path.join(self.folder.name, "last_ip.json")),
-            mock.patch.object(api, "get_public_ipv4", return_value="203.0.113.5"),
-            mock.patch.object(api, "get_public_ipv6", return_value=None),
-            mock.patch.object(api, "get_ip_details", return_value=DETAILS),
-            mock.patch.object(api, "get_privacy_check", return_value=FLAGS),
-        ]
-        for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
         self.addCleanup(self.folder.cleanup)
+        self.state_file = os.path.join(self.folder.name, "state.json")
 
-    def test_my_public_ip_has_every_section(self):
-        result = app.my_public_ip()
-        self.assertEqual(list(result), ["Public addresses", "IP change check",
-                                        "Location & provider", "Where am I?",
-                                        "Peek-a-Boo check"])
-        self.assertEqual(result["IP change check"]["Status"], "First peek")
-        self.assertIn("14.5995,120.9842", result["Where am I?"]["Google Maps"])
+    def output(self):
+        return self.screen.getvalue()
 
-    def test_second_run_with_new_ip_raises_the_alert(self):
-        app.my_public_ip()
-        with mock.patch.object(api, "get_public_ipv4", return_value="198.51.100.7"):
-            result = app.my_public_ip()
-        self.assertEqual(result["IP change check"]["Status"], "CHANGED")
-        self.assertIn("BOO! Your IP changed", self.screen.getvalue())
 
-    def test_lookup_private_ip_skips_geolocation(self):
-        with mock.patch.object(display, "ask", return_value="192.168.1.1"):
-            result = app.lookup_ip()
-        self.assertEqual(list(result), ["Address facts"])
-        api.get_ip_details.assert_not_called()
+class SourceTest(AppTest):
+    def test_make_source(self):
+        self.assertTrue(app.make_source(demo=True).demo)
+        self.assertIsNone(app.make_source(env={}))
+        live = app.make_source(env={"TRELLO_KEY": "k", "TRELLO_TOKEN": "t",
+                                    "TRELLO_BOARD_ID": "b"})
+        self.assertEqual((live.board_id, live.demo), ("b", False))
 
-    def test_lookup_public_ip_adds_map(self):
-        with mock.patch.object(display, "ask", return_value="8.8.8.8"):
-            result = app.lookup_ip()
-        self.assertIn("Where am I?", result)
+    def test_live_source_reads_through_the_client(self):
+        live = app.LiveSource(trello.Client("k", "t", demo_session()), "demo-board")
+        board, cards, actions = app.load(live)
+        self.assertEqual((board["name"], len(cards), len(actions)),
+                         ("Peek-a-Board Sprint 4", 16, 7))
+        self.assertIsNotNone(live.now().tzinfo)
 
-    def test_geolocation_failure_is_friendly(self):
-        with mock.patch.object(display, "ask", return_value="8.8.8.8"), \
-             mock.patch.object(api, "get_ip_details", side_effect=api.LookupFailed("offline")):
-            result = app.lookup_ip()
-        self.assertNotIn("Location & provider", result)
-        self.assertIn("Eek!", self.screen.getvalue())
+    def test_demo_since_filters_actions(self):
+        snap = self.source.snapshot(since="2026-12-17T12:00:00.000Z")
+        self.assertEqual(len(snap["actions"]), 4)
 
-    def test_subnet_calculator(self):
-        with mock.patch.object(display, "ask", return_value="10.0.0.1 255.255.255.0"):
-            result = app.subnet_calculator()
-        self.assertEqual(result["Subnet calculator"]["Broadcast address"], "10.0.0.255")
+    def test_trello_error_is_shown_not_raised(self):
+        class Broken:
+            def snapshot(self, since=None):
+                raise trello.TrelloFailed("Trello says the key or token is invalid")
 
-    def test_subnet_calculator_rejects_bad_input(self):
-        with mock.patch.object(display, "ask", return_value="not a subnet"):
-            self.assertIsNone(app.subnet_calculator())
+            def now(self):
+                return None
+        self.assertIsNone(app.load(Broken()))
+        self.assertIn("invalid", self.output())
 
-    def test_every_menu_number_works(self):
-        menu_keys = {key for key, _, _ in display.MENU}
-        self.assertEqual(menu_keys, set(app.ACTIONS) | {"0", "4"})
 
-    def test_twin_check_runs_when_there_is_ipv6(self):
-        v6 = dict(DETAILS, ip="2001:db8::1", asn="AS64501", isp="Other ISP")
-        with mock.patch.object(api, "get_public_ipv6", return_value="2001:db8::1"), \
-             mock.patch.object(api, "get_ip_details", side_effect=[DETAILS, v6]):
-            result = app.my_public_ip()
-        self.assertEqual(result["Twin check"]["Verdict"], "Different roads")
+class ScreenTest(AppTest):
+    def test_board(self):
+        app.show_board(self.source)
+        text = self.output()
+        for words in ("To Do (3, 8 pts)", "In Progress (3, 11 pts)", "Done (4, 16 pts)",
+                      "BLOCKED", "OVERDUE"):
+            self.assertIn(words, text)
 
-    # --- Ghost Trail (menu 6) and Seance (menu 7) ---------------------------
+    def test_backlog(self):
+        app.show_backlog(self.source)
+        self.assertIn("Webex bot that answers 'status' in the space", self.output())
 
-    def demo(self, **extra):
-        options = app.demo_options({"out": self.folder.name, "open": False, "webex": False})
-        options.update(extra)
-        return options
+    def test_progress(self):
+        app.show_progress(self.source)
+        text = self.output()
+        self.assertIn("16/45", text)
+        self.assertIn("Overdue:", text)
+        self.assertIn("Kristofer", text)
 
-    def test_ghost_trail_demo(self):
-        result = app.ghost_trail("8.8.8.8", self.demo())
-        self.assertEqual(result["Ghost Trail"]["Map lies caught"], 4)
-        self.assertIn("Impossible", result["Hops"]["Hop 9"])
-        saved = [f for f in os.listdir(self.folder.name) if f.startswith("ghost_trail_")]
-        self.assertEqual(len(saved), 1)
-        self.assertIn("BOO! The map is lying from hop 6", self.screen.getvalue())
+    def test_empty_backlog_and_rooms(self):
+        display.product_backlog([])
+        display.rooms([("Reports", "R1")])
+        self.assertIn("The product backlog is empty", self.output())
+        self.assertIn("R1", self.output())
 
-    def test_ghost_trail_rejects_option_like_targets(self):
-        for bad in ("-h 1 8.8.8.8", "8.8.8.8; rm -rf /", ""):
-            with mock.patch.object(display, "ask", return_value=bad):
-                self.assertIsNone(app.ghost_trail(options=self.demo()))
 
-    def test_ghost_trail_trace_failure(self):
-        with mock.patch.object(app.trail, "run_traceroute",
-                               side_effect=app.trail.TraceFailed("no tracert")):
-            self.assertIsNone(app.ghost_trail("8.8.8.8", {"open": False, "webex": False}))
-        self.assertIn("no tracert", self.screen.getvalue())
-
-    def test_ghost_trail_still_works_when_geolocation_fails(self):
-        def offline(ips):
-            raise api.LookupFailed("offline")
-        result = app.ghost_trail("8.8.8.8", self.demo(geolocate=offline))
-        self.assertEqual(result["Ghost Trail"]["Located"], 0)
-
-    def test_ghost_trail_posts_to_webex(self):
-        with mock.patch.dict(os.environ, {"WEBEX_TOKEN": "t", "WEBEX_ROOM_ID": "r"}), \
-             mock.patch.object(app.webex, "send", return_value="m1") as send:
-            app.ghost_trail("8.8.8.8", self.demo(webex=True))
-        token, room, markdown, path = send.call_args.args
-        self.assertEqual((token, room), ("t", "r"))
-        self.assertIn("4 map lie(s)", markdown)
-        self.assertTrue(path.endswith(".html"))
-
-    def test_webex_errors_are_friendly(self):
-        with mock.patch.dict(os.environ, {"WEBEX_TOKEN": "t", "WEBEX_ROOM_ID": "r"}), \
-             mock.patch.object(app.webex, "send", side_effect=app.webex.WebexFailed("expired")):
-            self.assertIsNotNone(app.ghost_trail("8.8.8.8", self.demo(webex=True)))
-        self.assertIn("expired", self.screen.getvalue())
+class PostTest(AppTest):
+    def test_preview_only(self):
+        sender = Recorder()
+        self.assertFalse(app.post("hi", "no", WEBEX_ENV, sender))
+        self.assertEqual(sender.calls, [])
 
     def test_webex_not_set_up(self):
-        with mock.patch.dict(os.environ, {"WEBEX_TOKEN": "", "WEBEX_ROOM_ID": ""}):
-            app.ghost_trail("8.8.8.8", self.demo(webex=True))
-        self.assertIn("Webex is not set up", self.screen.getvalue())
+        self.assertFalse(app.post("hi", "yes", {}, Recorder()))
+        self.assertIn("not set up", self.output())
 
-    def test_seance(self):
-        answers = [("ipapi.co", dict(DETAILS, city="Makati"), None),
-                   ("ip-api.com", dict(DETAILS, latitude=39.03, longitude=-77.5,
-                                       city="Ashburn"), None),
-                   ("ipwho.is", None, "timed out")]
-        app._own_location.clear()
-        with mock.patch.object(api, "ask_every_provider", return_value=answers), \
-             mock.patch.object(app.trail, "ping_ms", return_value=12.0):
-            result = app.seance_lookup("8.8.8.8")
-        self.assertEqual(result["Seance"]["Physically impossible"], "ip-api.com")
-        self.assertEqual(result["Seance"]["Confidence"], "Low")
-        self.assertIn("no answer (timed out)", result["Seance"]["ipwho.is"])
+    def test_yes_posts(self):
+        sender = Recorder()
+        self.assertTrue(app.post("hi", "yes", WEBEX_ENV, sender))
+        self.assertEqual(sender.calls[0][0], ("tok", "room", "hi"))
 
-    def test_seance_when_every_api_is_wrong(self):
-        far = dict(DETAILS, latitude=39.03, longitude=-77.5, city="Ashburn")
-        app._own_location.clear()
-        with mock.patch.object(api, "ask_every_provider",
-                               return_value=[("ipapi.co", far, None), ("ip-api.com", far, None)]), \
-             mock.patch.object(app.trail, "ping_ms", return_value=13.0):
-            app.seance_lookup("8.8.8.8")
-        self.assertIn("within 1,300 km", self.screen.getvalue())
-        self.assertIn("anycast", self.screen.getvalue())
+    def test_ask_respects_the_answer(self):
+        sender = Recorder()
+        with mock.patch.object(display, "ask", return_value=False):
+            self.assertFalse(app.post("hi", "ask", WEBEX_ENV, sender))
+        with mock.patch.object(display, "ask", return_value=True):
+            self.assertTrue(app.post("hi", "ask", WEBEX_ENV, sender))
+        self.assertEqual(len(sender.calls), 1)
 
-    def test_seance_needs_a_public_ip(self):
-        self.assertIsNone(app.seance_lookup("10.1.2.3"))
-        self.assertIsNone(app.seance_lookup("not an ip"))
+    def test_webex_error_is_shown(self):
+        sender = Recorder(error=webex.WebexFailed("Webex returned HTTP 500"))
+        self.assertFalse(app.post("hi", "yes", WEBEX_ENV, sender))
+        self.assertIn("HTTP 500", self.output())
 
 
-class EndToEndTests(unittest.TestCase):
-    """Runs `python app.py` for real, typing menu choices into it like a user would."""
+class JobsTest(AppTest):
+    def test_standup_is_posted(self):
+        sender = Recorder()
+        text = app.standup(self.source, "yes", WEBEX_ENV, sender)
+        self.assertIn("Daily stand-up", text)
+        self.assertEqual(sender.calls[0][0][2], text)
 
-    def test_offline_session(self):
-        keystrokes = "\n".join([
-            "3", "8.8.8.8",            # analyze an address
-            "5", "192.168.1.0/24",     # subnet calculator
-            "9",                       # invalid menu choice
-            "0",                       # exit
-        ]) + "\n"
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
-        run = subprocess.run([sys.executable, "app.py"], cwd=ROOT, input=keystrokes,
-                             capture_output=True, text=True, encoding="utf-8",
-                             env=env, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        out = run.stdout
-        self.assertIn("IPeek-a-Boo", out)               # banner
-        self.assertIn("Public", out)                    # 8.8.8.8 analysis
-        self.assertIn("192.168.1.255", out)             # broadcast from the calculator
-        self.assertIn("Please choose one of the numbers", out)
-        self.assertIn("Bye!", out)
+    def test_updates_on_the_demo_board_never_save_state(self):
+        sender = Recorder()
+        text = app.task_updates(self.source, "yes", WEBEX_ENV, sender, self.state_file)
+        self.assertIn("Task updates", text)
+        self.assertFalse(os.path.exists(self.state_file))
 
-    def test_demo_command_builds_the_map(self):
-        """What the Jenkins 'Demo map' stage runs: python app.py --demo --no-open --out DIR"""
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", WEBEX_TOKEN="", WEBEX_ROOM_ID="")
-        with tempfile.TemporaryDirectory() as folder:
-            run = subprocess.run([sys.executable, "app.py", "--demo", "--no-open",
-                                  "--out", folder], cwd=ROOT, capture_output=True,
-                                 text=True, encoding="utf-8", env=env, timeout=60)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(len(os.listdir(folder)), 1)
-        self.assertIn("Map lies caught", run.stdout)
+    def test_updates_on_a_live_board_save_the_newest_action(self):
+        live = app.LiveSource(trello.Client("k", "t", demo_session()), "demo-board")
+        app.task_updates(live, "yes", WEBEX_ENV, Recorder(), self.state_file)
+        with open(self.state_file, encoding="utf-8") as f:
+            self.assertIn("2026-12-17T16:00:00.000Z", f.read())
 
-    def test_bad_command_line_option(self):
-        with mock.patch.object(display, "console", Console(file=io.StringIO())):
-            self.assertEqual(app.main(["--seance", "not-an-ip"]), 1)
+    def test_nothing_new(self):
+        live = app.LiveSource(trello.Client("k", "t", demo_session()), "demo-board")
+        live.client.session.routes["/boards/demo-board/actions"] = []
+        self.assertIsNone(app.task_updates(live, "yes", WEBEX_ENV, Recorder(), self.state_file))
+        self.assertIn("No changes", self.output())
+
+    def test_summary(self):
+        self.assertIn("Sprint summary", app.summary(self.source, "no"))
+
+    def test_jobs_stop_on_trello_error(self):
+        class Broken(app.DemoSource):
+            def snapshot(self, since=None):
+                raise trello.TrelloFailed("down")
+        broken = Broken()
+        self.assertIsNone(app.standup(broken, "no"))
+        self.assertIsNone(app.summary(broken, "no"))
+        self.assertIsNone(app.task_updates(broken, "no", state_file=self.state_file))
+        for job in (app.show_board, app.show_backlog, app.show_progress):
+            self.assertIsNone(job(broken))
+
+
+class BotTest(AppTest):
+    def test_bot_posts_standup_when_due_then_updates(self):
+        times = iter([datetime(2026, 12, 18, 8, 50)] * 4 + [datetime(2026, 12, 18, 9, 0)] * 2)
+        sleeps, sender = [], Recorder()
+        cycles = app.run_bot(self.source, "09:00", 30, WEBEX_ENV, sender,
+                             clock=lambda: next(times), sleep=sleeps.append, cycles=2,
+                             state_file=self.state_file)
+        self.assertEqual(cycles, 2)
+        posted = [call[0][2] for call in sender.calls]
+        self.assertEqual(sum("Good morning, team" in text for text in posted), 1)
+        self.assertEqual(sum(text.startswith("**Task updates") for text in posted), 2)
+        self.assertEqual(sleeps, [600.0])     # woke up again exactly at 09:00
+
+    def test_bot_stops_on_ctrl_c(self):
+        def clock():
+            return datetime(2026, 12, 18, 10, 0)
+
+        def sleep(_):
+            raise KeyboardInterrupt
+        done = app.run_bot(self.source, "09:00", 5, {}, Recorder(), clock=clock, sleep=sleep,
+                           state_file=self.state_file)
+        self.assertEqual(done, 1)
+        self.assertIn("Bot stopped", self.output())
+
+    def test_long_wait_is_capped_at_the_update_interval(self):
+        sleeps = []
+        clock_times = [datetime(2026, 12, 18, 10, 0)] * 6
+        times = iter(clock_times)
+        app.run_bot(self.source, "09:00", 30, {}, Recorder(), clock=lambda: next(times),
+                    sleep=sleeps.append, cycles=2, state_file=self.state_file)
+        self.assertEqual(sleeps, [1800])
+        self.assertLess(timedelta(seconds=sleeps[0]), timedelta(hours=1))
+
+
+class SetupHelpersTest(AppTest):
+    def test_find_rooms(self):
+        getter = Recorder()
+        getter.response._data = {"items": [{"title": "IPeek-a-Boo Reports", "id": "R9"}]}
+        self.assertEqual(app.find_rooms({"WEBEX_TOKEN": "t"}, getter),
+                         [("IPeek-a-Boo Reports", "R9")])
+
+    def test_find_rooms_needs_a_token_and_handles_errors(self):
+        self.assertIsNone(app.find_rooms({}))
+        self.assertIsNone(app.find_rooms({"WEBEX_TOKEN": "t"},
+                                         Recorder(error=webex.WebexFailed("expired"))))
+        self.assertIn("expired", self.output())
+
+    def test_seed_board(self):
+        from tests.test_webex_seed import FakeTrello
+        board = app.seed_board({}, FakeTrello())
+        self.assertEqual(board["id"], "B")
+        self.assertIn("TRELLO_BOARD_ID", self.output())
+
+    def test_seed_board_needs_keys_and_handles_errors(self):
+        self.assertIsNone(app.seed_board({}))
+
+        class Failing:
+            def create_board(self, name):
+                raise trello.TrelloFailed("Trello says the key or token is invalid")
+        self.assertIsNone(app.seed_board({}, Failing()))
+        self.assertIn("invalid", self.output())
+
+
+class MenuAndArgsTest(AppTest):
+    def test_menu_runs_each_option_then_exits(self):
+        choices = iter(["1", "2", "3", "4", "5", "6", "8", "0"])
+        with mock.patch.object(display, "menu", side_effect=lambda: next(choices)), \
+                mock.patch.object(display, "ask", return_value=False):
+            self.assertEqual(app.interactive(self.source, env={}), 0)
+        text = self.output()
+        self.assertIn("Daily stand-up reminder", text)
+        self.assertIn("Set WEBEX_TOKEN first", text)
+        self.assertIn("See you at stand-up", text)
+
+    def test_menu_shows_bad_time_instead_of_crashing(self):
+        choices = iter(["7", "0"])
+        with mock.patch.object(display, "menu", side_effect=lambda: next(choices)), \
+                mock.patch.object(display, "ask_text", side_effect=["25:99", "30"]):
+            app.interactive(self.source, env={})
+        self.assertIn("time out of range", self.output())
+
+    def test_main_without_trello(self):
+        self.assertEqual(app.main(["--standup"], env={}), 1)
+        self.assertIn("python app.py --demo", self.output())
+
+    def test_main_jobs_on_the_demo_board(self):
+        self.assertEqual(app.main(["--demo", "--standup", "--no-post"], env={}), 0)
+        self.assertEqual(app.main(["--demo", "--summary", "--no-post"], env={}), 0)
+        with mock.patch.object(app, "task_updates") as updates:
+            self.assertEqual(app.main(["--demo", "--updates", "--yes"], env={}), 0)
+        self.assertEqual(updates.call_args[0][1], "yes")
+
+    def test_main_watch_seed_rooms(self):
+        with mock.patch.object(app, "run_bot") as bot:
+            self.assertEqual(app.main(["--demo", "--watch", "--at", "08:30", "--every", "5"],
+                                      env={}), 0)
+        self.assertEqual(bot.call_args[0][1:3], ("08:30", 5))
+        self.assertEqual(app.main(["--seed-board"], env={}), 1)
+        self.assertEqual(app.main(["--rooms"], env={}), 1)
+
+    def test_main_opens_the_menu(self):
+        with mock.patch.object(app, "interactive", return_value=0) as menu:
+            self.assertEqual(app.main(["--demo"], env={}), 0)
+        self.assertTrue(menu.called)
+
+
+class EndToEndTest(unittest.TestCase):
+    """Runs the real program, like the Jenkins 'Demo stand-up' stage does."""
+
+    def run_app(self, *args):
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", COLUMNS="120")
+        for name in ("WEBEX_TOKEN", "WEBEX_ROOM_ID", "TRELLO_KEY", "TRELLO_TOKEN",
+                     "TRELLO_BOARD_ID"):
+            env.pop(name, None)
+        return subprocess.run([sys.executable, "app.py", *args], cwd=ROOT, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+    def test_demo_standup(self):
+        result = self.run_app("--demo", "--standup", "--no-post")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Is anything blocking me?", result.stdout)
+
+    def test_menu_through_stdin(self):
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", COLUMNS="120")
+        result = subprocess.run([sys.executable, "app.py", "--demo"], cwd=ROOT, env=env,
+                                input="1\n0\n", capture_output=True, text=True,
+                                encoding="utf-8", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sprint board", result.stdout)
+
+    def test_missing_settings_explained(self):
+        result = self.run_app("--summary")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Trello is not set up", result.stdout)
 
 
 if __name__ == "__main__":

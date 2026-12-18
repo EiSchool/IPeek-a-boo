@@ -1,4 +1,5 @@
-# Everything the app needs, plus the tools the CI pipelines (GitHub Actions) run.
+# Everything the app needs, plus the tools the CI pipelines (Jenkins, GitHub Actions) run.
 -r requirements.txt
 flake8>=7.0
 coverage>=7.4
+unittest-xml-reporting>=3.2

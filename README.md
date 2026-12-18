@@ -107,6 +107,14 @@ $env:WEBEX_TOKEN = "<token>"        # macOS/Linux: export WEBEX_TOKEN=<token>
 $env:WEBEX_ROOM_ID = "<room id>"
 ```
 
+The room ID is not the ID in the space's share link. Ask the API for it (after setting the token):
+
+```powershell
+(Invoke-RestMethod -Uri "https://webexapis.com/v1/rooms?max=50" -Headers @{Authorization = "Bearer $env:WEBEX_TOKEN"}).items | Select-Object title, id
+```
+
+A "Webex returned HTTP 404" message means the room ID is wrong or your account is not a member of the space.
+
 ## Usage
 
 ```bash

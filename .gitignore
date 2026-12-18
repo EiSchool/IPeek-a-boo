@@ -17,3 +17,6 @@ Thumbs.db
 .coverage
 htmlcov/
 .ci-venv/
+
+# Jenkins JUnit reports
+test-reports/
